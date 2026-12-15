@@ -1,0 +1,74 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       volVectorField;
+    location    "0";
+    object      U;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+#include "../constant/caseParameters"
+
+dimensions      [velocity];
+
+internalField
+{
+    type            zonal;
+    defaultValue    (0 0 0);
+
+    zones
+    {
+        liquidColumn
+        {
+            type            box;
+            box             ($xMin $yMin $zMin) ($xMax $initialFreeSurfaceY $zMax);
+            value           ($UInf 0 0);
+        }
+    }
+}
+
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+
+    liquidInlet
+    {
+        type            fixedValue;
+        value           uniform ($UInf 0 0);
+    }
+
+    gasInlet
+    {
+        type            fixedValue;
+        value           uniform (0 0 0);
+    }
+
+    outlet
+    {
+        type            zeroGradient;
+    }
+
+    topAndBottom
+    {
+        type            slip;
+    }
+
+    inletWall
+    {
+        type            noSlip;
+    }
+
+    cylinder
+    {
+        type            noSlip;
+    }
+}
+
+// ************************************************************************* //

@@ -1,0 +1,62 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      functions;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// With the cylinder fully wetted, p_rgh removes the liquid's hydrostatic lift.
+/*pressure
+{
+    type            pressure;
+    libs            ("libfieldFunctionObjects.so");
+    writeControl    writeTime;
+    mode            static;  
+    result          p;
+}*/
+
+cylinderCoeffsP_rgh
+{
+    #include "../constant/caseParameters"
+
+    type            forceCoeffs;
+    libs            ("libforces.so");
+    patches         (cylinder);
+    p               p_rgh;
+    rho             rho;
+    CofR            (0 0 0);
+
+    dragDir         (1 0 0);
+    liftDir         (0 1 0);
+    pitchAxis       (0 0 1);
+    magUInf         $UInf;
+    rhoInf          $rhoLiquid;
+    lRef            1;
+    Aref            $span;
+
+    log             yes;
+
+    writeControl    writeTime;
+
+    // writeControl    timeStep;
+    // writeInterval   10;
+}
+
+cylinderCoeffsP
+{
+     $cylinderCoeffsP_rgh;
+     p               p;
+}
+
+#includeFunc vorticity
+
+// ************************************************************************* //

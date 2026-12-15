@@ -1,0 +1,7 @@
+#!/bin/sh -e
+cd "${0%/*}" || exit 1
+
+. "${WM_PROJECT_DIR:?Source OpenFOAM 14 first}/bin/tools/RunFunctions"
+
+./Allmesh
+runApplication "$(getApplication)"

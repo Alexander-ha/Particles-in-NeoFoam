@@ -1,0 +1,42 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      refineMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+#include "../constant/caseParameters"
+
+// Runtime AMR skips t = 0, so Allmesh refines the interface before the solve.
+// Select cell centres in a band around the initial water-air interface.
+halfWidth       0.15;
+bandMinY        #calc "$initialFreeSurfaceY - $halfWidth";
+bandMaxY        #calc "$initialFreeSurfaceY + $halfWidth";
+
+hexRef8         true;
+
+zones
+{
+    pass1
+    {
+        type box;
+        box  ($xMin $bandMinY $zMin) ($xMax $bandMaxY $zMax);
+    }
+
+    // Select cells from the refined mesh to increase resolution in the same band.
+    pass2
+    {
+        $pass1;
+    }
+}
+
+// ************************************************************************* //

@@ -1,0 +1,27 @@
+#!/bin/sh -e
+cd "${0%/*}" || exit 1
+
+. "${WM_PROJECT_DIR:?Source OpenFOAM 14 first}/bin/tools/RunFunctions"
+
+if [ -f log.checkMesh ] && [ ! -f log.refineMesh ]; then
+    printf '%s\n' 'The existing mesh predates initial refinement. Generate the mesh in a clean case.' >&2
+    exit 1
+fi
+
+paraFoam -builtin -touch
+runApplication blockMesh
+
+# The reference cylinder has radius 1 and caps at z = +/-1.
+# Set D = 1 and place the caps outside the spanwise boundaries.
+span=$(foamDictionary -entry span -value constant/caseParameters)
+runApplication surfaceTransformPoints "scale=(0.5 0.5 $span)" \
+    constant/geometry/surfacemesh_ref.stl constant/geometry/surfacemesh.stl
+runApplication surfaceFeatures
+runApplication snappyHexMesh
+runApplication createPatch
+runApplication refineMesh
+grep -qx 'End' log.refineMesh
+runApplication checkMesh -allTopology -meshQuality
+
+# checkMesh can return success even when a quality check fails.
+grep -q "Mesh OK\." log.checkMesh

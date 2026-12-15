@@ -37,6 +37,168 @@ namespace dsl = NeoN::dsl;
 namespace fvcc = NeoN::finiteVolume::cellCentred;
 namespace nf = NeoFOAM;
 
+/**************************************************************************** */
+CellLocator buildCellLocator(const Foam::fvMesh& mesh, int gridRes = 32)
+{
+    CellLocator loc;
+    const auto& bb = mesh.bounds();
+    loc.minX = bb.min().x(); loc.minY = bb.min().y(); loc.minZ = bb.min().z();
+    loc.nx = loc.ny = loc.nz = gridRes;
+    loc.invHx = gridRes / std::max(1e-12, bb.max().x() - loc.minX);
+    loc.invHy = gridRes / std::max(1e-12, bb.max().y() - loc.minY);
+    loc.invHz = gridRes / std::max(1e-12, bb.max().z() - loc.minZ);
+
+    const Foam::label nCells = mesh.nCells();
+    const auto& C        = mesh.cellCentres();
+    const auto& pts      = mesh.points();
+    const auto& cellPts  = mesh.cellPoints();
+
+    loc.cellCentres = CellLocator::Vec3View("loc_cc", nCells);
+    auto h_cc = Kokkos::create_mirror_view(loc.cellCentres);
+
+    std::vector<std::vector<int>> buckets(loc.nx * loc.ny * loc.nz);
+
+    for (Foam::label c = 0; c < nCells; ++c) {
+        h_cc(c, 0) = C[c].x();
+        h_cc(c, 1) = C[c].y();
+        h_cc(c, 2) = C[c].z();
+
+        // boundingbox of cell points
+        double cMinX = 1e300, cMinY = 1e300, cMinZ = 1e300;
+        double cMaxX = -1e300, cMaxY = -1e300, cMaxZ = -1e300;
+        for (Foam::label pI : cellPts[c]) {
+            const auto& p = pts[pI];
+            cMinX = std::min(cMinX, p.x()); cMaxX = std::max(cMaxX, p.x());
+            cMinY = std::min(cMinY, p.y()); cMaxY = std::max(cMaxY, p.y());
+            cMinZ = std::min(cMinZ, p.z()); cMaxZ = std::max(cMaxZ, p.z());
+        }
+
+        int ix0 = std::clamp(int((cMinX - loc.minX) * loc.invHx), 0, loc.nx - 1);
+        int ix1 = std::clamp(int((cMaxX - loc.minX) * loc.invHx), 0, loc.nx - 1);
+        int iy0 = std::clamp(int((cMinY - loc.minY) * loc.invHy), 0, loc.ny - 1);
+        int iy1 = std::clamp(int((cMaxY - loc.minY) * loc.invHy), 0, loc.ny - 1);
+        int iz0 = std::clamp(int((cMinZ - loc.minZ) * loc.invHz), 0, loc.nz - 1);
+        int iz1 = std::clamp(int((cMaxZ - loc.minZ) * loc.invHz), 0, loc.nz - 1);
+
+        for (int iz = iz0; iz <= iz1; ++iz)
+            for (int iy = iy0; iy <= iy1; ++iy)
+                for (int ix = ix0; ix <= ix1; ++ix)
+                    buckets[ix + loc.nx * (iy + loc.ny * iz)].push_back(static_cast<int>(c));
+    }
+    Kokkos::deep_copy(loc.cellCentres, h_cc);
+
+    // CSR
+    std::vector<int> offsets(buckets.size() + 1, 0);
+    std::vector<int> flatCells;
+    for (size_t b = 0; b < buckets.size(); ++b) {
+        offsets[b] = static_cast<int>(flatCells.size());
+        flatCells.insert(flatCells.end(), buckets[b].begin(), buckets[b].end());
+    }
+    offsets.back() = static_cast<int>(flatCells.size());
+
+    loc.voxelOffsets = CellLocator::IntView("loc_voff", offsets.size());
+    loc.voxelCells   = CellLocator::IntView("loc_vcells", flatCells.size());
+    auto h_off = Kokkos::create_mirror_view(loc.voxelOffsets);
+    auto h_vc  = Kokkos::create_mirror_view(loc.voxelCells);
+    for (size_t i = 0; i < offsets.size(); ++i)   h_off(i) = offsets[i];
+    for (size_t i = 0; i < flatCells.size(); ++i) h_vc(i)  = flatCells[i];
+    Kokkos::deep_copy(loc.voxelOffsets, h_off);
+    Kokkos::deep_copy(loc.voxelCells, h_vc);
+
+    return loc;
+}
+//*************************************************************************** */
+WallFaceCollision buildWallCollision(const Foam::fvMesh& mesh, double restitution, int gridRes = 32)
+{
+    WallFaceCollision w;
+    w.restitution = restitution;
+
+    const auto& bb = mesh.bounds();
+    w.minX = bb.min().x(); w.minY = bb.min().y(); w.minZ = bb.min().z();
+    w.nx = w.ny = w.nz = gridRes;
+    w.invHx = gridRes / std::max(1e-12, bb.max().x() - w.minX);
+    w.invHy = gridRes / std::max(1e-12, bb.max().y() - w.minY);
+    w.invHz = gridRes / std::max(1e-12, bb.max().z() - w.minZ);
+
+    std::vector<Foam::point> centres;
+    std::vector<Foam::vector> normals;
+    std::vector<std::vector<int>> buckets(w.nx * w.ny * w.nz);
+
+    const auto& patches = mesh.boundaryMesh();
+    const auto& points  = mesh.points();
+    std::vector<double> radiiSq;
+    forAll(patches, patchI) {
+        const Foam::polyPatch& pp = patches[patchI];
+        if (!Foam::isA<Foam::wallPolyPatch>(pp)) continue;
+
+        const auto& fc = pp.faceCentres();
+        const auto& fn = pp.faceNormals();
+
+        forAll(pp, i) {
+            int fIdx = static_cast<int>(centres.size());
+            centres.push_back(fc[i]);
+            // INVERTING NORMALS INSIDE
+            normals.push_back(-fn[i]);
+            double maxR2 = 0.0;
+            const auto fPts = pp[i].points(points);
+            forAll(fPts, pI) {
+                maxR2 = std::max(maxR2, Foam::magSqr(fPts[pI] - fc[i]));
+            }
+            radiiSq.push_back(maxR2);
+
+            // BOUNDING BOX OF FACE
+            Foam::boundBox fbb(pp[i].points(points), false);
+            int ix0 = std::clamp(int((fbb.min().x() - w.minX) * w.invHx) - 1, 0, w.nx - 1);
+            int ix1 = std::clamp(int((fbb.max().x() - w.minX) * w.invHx) + 1, 0, w.nx - 1);
+            int iy0 = std::clamp(int((fbb.min().y() - w.minY) * w.invHy) - 1, 0, w.ny - 1);
+            int iy1 = std::clamp(int((fbb.max().y() - w.minY) * w.invHy) + 1, 0, w.ny - 1);
+            int iz0 = std::clamp(int((fbb.min().z() - w.minZ) * w.invHz) - 1, 0, w.nz - 1);
+            int iz1 = std::clamp(int((fbb.max().z() - w.minZ) * w.invHz) + 1, 0, w.nz - 1);
+
+            for (int iz = iz0; iz <= iz1; ++iz)
+                for (int iy = iy0; iy <= iy1; ++iy)
+                    for (int ix = ix0; ix <= ix1; ++ix)
+                        buckets[ix + w.nx * (iy + w.ny * iz)].push_back(fIdx);
+        }
+    }
+
+    // GEOMETRY IS COPIED TO GPU
+    w.faceCentres = WallFaceCollision::Vec3View("wall_fc", centres.size());
+    w.faceNormals = WallFaceCollision::Vec3View("wall_fn", normals.size());
+    auto h_fc = Kokkos::create_mirror_view(w.faceCentres);
+    auto h_fn = Kokkos::create_mirror_view(w.faceNormals);
+    for (size_t i = 0; i < centres.size(); ++i) {
+        h_fc(i, 0) = centres[i].x(); h_fc(i, 1) = centres[i].y(); h_fc(i, 2) = centres[i].z();
+        h_fn(i, 0) = normals[i].x(); h_fn(i, 1) = normals[i].y(); h_fn(i, 2) = normals[i].z();
+    }
+    w.faceRadiusSq = WallFaceCollision::ScalarView("wall_fr2", radiiSq.size());
+    auto h_fr2 = Kokkos::create_mirror_view(w.faceRadiusSq);
+    for (size_t i = 0; i < radiiSq.size(); ++i) h_fr2(i) = radiiSq[i];
+    Kokkos::deep_copy(w.faceRadiusSq, h_fr2);
+    Kokkos::deep_copy(w.faceCentres, h_fc);
+    Kokkos::deep_copy(w.faceNormals, h_fn);
+
+    // CSR ARRAY COLLTECTION AND COPYING
+    std::vector<int> offsets(buckets.size() + 1, 0);
+    std::vector<int> flatFaces;
+    for (size_t b = 0; b < buckets.size(); ++b) {
+        offsets[b] = static_cast<int>(flatFaces.size());
+        flatFaces.insert(flatFaces.end(), buckets[b].begin(), buckets[b].end());
+    }
+    offsets.back() = static_cast<int>(flatFaces.size());
+
+    w.voxelOffsets = WallFaceCollision::IntView("wall_voff", offsets.size());
+    w.voxelFaces   = WallFaceCollision::IntView("wall_vfaces", flatFaces.size());
+    auto h_off = Kokkos::create_mirror_view(w.voxelOffsets);
+    auto h_vf  = Kokkos::create_mirror_view(w.voxelFaces);
+    for (size_t i = 0; i < offsets.size(); ++i)   h_off(i) = offsets[i];
+    for (size_t i = 0; i < flatFaces.size(); ++i) h_vf(i)  = flatFaces[i];
+    Kokkos::deep_copy(w.voxelOffsets, h_off);
+    Kokkos::deep_copy(w.voxelFaces, h_vf);
+
+    return w;
+}
+
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 int main(int argc, char* argv[])
@@ -44,6 +206,8 @@ int main(int argc, char* argv[])
     using namespace Foam;
     Foam::argList::addOption("executor_fluid", "word", "NeoN executor type (Serial/CPU/GPU/default)");
     Foam::argList::addOption("executor_particles", "word", "NeoN executor type (Serial/CPU/GPU/default)");
+    Foam::argList::addOption("collision_model", "word", "NeoN executor type (aabbc/wall/default)");
+
 
 
 #include "addCheckCaseOptions.H"
@@ -56,6 +220,7 @@ int main(int argc, char* argv[])
 
         const std::string casePath = std::string(runTime.rootPath() / runTime.caseName());
         const auto pCfg = loadParticleConfigFromCase(casePath);
+        
         // Inner-loop counting (nCorrectors, nNonOrthogonalCorrectors) lives in the "PIMPLE"
         // subdict; read from there so a stock pimpleFoam case with no "PISO" block works.
         Foam::pisoControl piso(mesh, "PIMPLE");
@@ -67,14 +232,29 @@ int main(int argc, char* argv[])
         const std::size_t nParticles   = pCfg.nParticles;
         const double particleDt        = pCfg.particleDt;
 
-        AABBCollisionModel collisionModel{
-            bb.min().x(), bb.min().y(), bb.min().z(),
-            bb.max().x(), bb.max().y(), bb.max().z(),
-            restitution
-        };
 
+        CollisionDispatcher collisionModel;
+        if (pCfg.collisionModel == "wall") {
+            collisionModel.type = CollisionType::Wall;
+            collisionModel.wall = buildWallCollision(mesh, restitution, 32);
+        } else {
+            collisionModel.type = CollisionType::AABB;
+            collisionModel.aabb = AABBCollisionModel{
+                bb.min().x(), bb.min().y(), bb.min().z(),
+                bb.max().x(), bb.max().y(), bb.max().z(),
+                restitution
+            };
+        }        
         FluidParticleCoupling coupling(mesh.nCells());
-        ParticleSystem particles(nParticles, collisionModel, particleDt);
+        ParticlePhysics PHYS{
+            pCfg.diameter,
+            pCfg.particleDensity,
+            pCfg.fluidDensity,
+            pCfg.fluidViscosity,
+            pCfg.gravity[0], pCfg.gravity[1], pCfg.gravity[2]
+        };
+        CellLocator cellLocator = buildCellLocator(mesh, 32);
+        ParticleSystem particles(nParticles, collisionModel, PHYS, cellLocator, particleDt);
         particles.initBox(bb.min().x(), bb.min().y(), bb.min().z(),
                           bb.max().x(), bb.max().y(), bb.max().z());
         #include "createFields.H"
@@ -82,9 +262,14 @@ int main(int argc, char* argv[])
         nf::createMappedFvSolutionDicts(rt);
         auto& schemesDict = rt.fvSchemesDict;
         schemesDict = nf::mapFvSchemes(rt.fvSchemesDict);
-
-        fvcc::VectorCollection& vectorCollection =
-            fvcc::VectorCollection::instance(rt.db, "VectorCollection");
+        NeoN::Logging::info(
+            "Particle dimensionless numbers: St = {}, gamma = {}, Sv = {}, tau_p = {} s",
+            pCfg.stokesNumber(),
+            pCfg.densityRatio(),
+            pCfg.terminalVelocity() / pCfg.refVelocity,
+            pCfg.stokesRelaxationTime()
+        );
+        fvcc::VectorCollection& vectorCollection =fvcc::VectorCollection::instance(rt.db, "VectorCollection");
 
         auto& p = nf::constructAndRegister(vectorCollection, rt, ofP, false);
         auto& U = nf::constructAndRegister(vectorCollection, rt, ofU, false);

@@ -1,0 +1,35 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      dynamicMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Adapt the water-air interface as in tutorials/incompressibleVoF/damBreak3D.
+topoChanger
+{
+    type             refiner;
+    libs             ("libfvMeshTopoChangers.so");
+    mover            none;
+
+    refineInterval   1;
+    field            alpha.water;
+    lowerRefineLevel 0.001;
+    upperRefineLevel 0.999;
+
+    nBufferLayers    1;
+    maxRefinement    3;
+    maxCells         200000;
+    dumpLevel        true;
+}
+
+// ************************************************************************* //
