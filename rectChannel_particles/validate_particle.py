@@ -56,6 +56,31 @@ def parse_vtu(path):
     return pts, vel, hits
 
 
+def solve_poiseuille_settling(t_eval, y_min, y_max, u_max, dp, nu_f, tau_p, g_eff, n_y=25):
+    H = 0.5 * (y_max - y_min)
+    y_c = 0.5 * (y_max + y_min)
+    margin = 0.02 * (y_max - y_min)
+    y0_grid = np.linspace(y_min + margin, y_max - margin, n_y)
+
+    def rhs(t, state):
+        y, vx, vy = state
+        ux = u_max * max(0.0, 1.0 - ((y - y_c) / H) ** 2)
+        re_p = np.hypot(ux - vx, vy) * dp / nu_f
+        f_drag = (1.0 + 0.15 * re_p**0.687) if re_p < 1000.0 else (0.0183 * re_p)
+        inv_tau_eff = f_drag / tau_p
+        return [vy, inv_tau_eff * (ux - vx), -inv_tau_eff * vy + g_eff]
+
+    vy_ensemble = []
+    t_end = max(t_eval[-1], 1e-12)
+    for y0 in y0_grid:
+        sol = solve_ivp(
+            rhs, [0.0, t_end], [y0, 0.0, 0.0],
+            t_eval=t_eval, rtol=1e-9, atol=1e-11
+        )
+        vy_ensemble.append(sol.y[2])
+    return np.mean(vy_ensemble, axis=0)
+
+
 def main():
     cfg = read_particle_properties()
     dp = cfg["dp"]
@@ -102,11 +127,21 @@ def main():
     n_total = np.array(n_total)
     mean_hits = np.array(mean_hits)
 
+    free_last = (last_hits == 0) & (last_pts[:, 0] >= 0.0) & (last_pts[:, 0] <= 0.5) & (last_pts[:, 1] >= 0.0) & (last_pts[:, 1] <= 0.1)
+    dev_mask = free_last & (last_pts[:, 0] >= 0.35)
+    vx_all = last_vel[free_last, 0]
+    vx_last = last_vel[dev_mask, 0]
+    vy_last = last_vel[free_last, 1]
+    x_last = last_pts[free_last, 0]
+    y_last = last_pts[free_last, 1]
+    y_pois = last_pts[dev_mask, 1]
+    has_flow = np.max(np.abs(vx_all)) > 1e-6
+
     # 1. Аналитика Стокса (Re_p << 1)
     t_eval = np.maximum(times, 0.0)
     vy_stokes = v_t * (1.0 - np.exp(-t_eval / tau_p))
 
-    # 2. Эталонное ОДУ с поправкой Шиллера–Наумана
+    # 2. 1D ОДУ Шиллера–Наумана (покоящаяся жидкость)
     def rhs_settling(t, y):
         vy = y[0]
         re_p = abs(vy) * dp / nu_f
@@ -119,54 +154,61 @@ def main():
     )
     vy_sn = sol.y[0]
 
+    # 3. 2D ОДУ Шиллера–Наумана в параболическом профиле Пуазейля
+    y_min, y_max = 0.0, 0.1
+    u_max_est = np.percentile(vx_last, 99) if has_flow else 0.0
+    vy_pois_sn = solve_poiseuille_settling(
+        t_eval, y_min, y_max, u_max_est, dp, nu_f, tau_p, g_eff, n_y=25
+    ) if has_flow else vy_sn
+
     # Ошибки по оседанию
     mask = times > 0
     denom = max(abs(v_t), 1e-15)
-    err_sn_t = np.abs(vy_mean - vy_sn) / denom * 100.0
     err_stokes_t = np.abs(vy_mean - vy_stokes) / denom * 100.0
+    err_sn_t = np.abs(vy_mean - vy_sn) / denom * 100.0
+    err_pois_sn_t = np.abs(vy_mean - vy_pois_sn) / denom * 100.0
+
     err_stokes_max = np.max(err_stokes_t[mask]) if np.any(mask) else 0.0
     err_sn_max = np.max(err_sn_t[mask]) if np.any(mask) else 0.0
     err_sn_l2 = np.sqrt(np.mean((vy_mean[mask] - vy_sn[mask]) ** 2)) / denom * 100.0 if np.any(mask) else 0.0
+    err_pois_sn_max = np.max(err_pois_sn_t[mask]) if np.any(mask) else 0.0
+    err_pois_sn_l2 = np.sqrt(np.mean((vy_mean[mask] - vy_pois_sn[mask]) ** 2)) / denom * 100.0 if np.any(mask) else 0.0
 
     print("=== Validation Summary ===")
     print(f"dp = {dp:.3e} m | rho_p = {rho_p:.1f} | rho_f = {rho_f:.1f} | nu_f = {nu_f:.3e}")
     print(f"tau_p = {tau_p:.4e} s | v_t (Stokes) = {v_t:.5e} m/s | Re_p(v_t) = {abs(v_t)*dp/nu_f:.4f}")
     print(f"VTU snapshots: {len(vtu_files)} | Free particles at last step: {n_free[-1]}")
-    print(f"Settling L_inf rel. error vs Stokes:           {err_stokes_max:.4f}%")
-    print(f"Settling L_inf rel. error vs Schiller-Naumann: {err_sn_max:.4f}%")
-    print(f"Settling L_2   rel. error vs Schiller-Naumann: {err_sn_l2:.4f}%")
-    print(f"Max std(v_y) across free particles:            {np.max(vy_std):.3e} m/s")
-
-    free_last = (last_hits == 0) & (last_pts[:, 0] >= 0.0) & (last_pts[:, 0] <= 0.5) & (last_pts[:, 1] >= 0.0) & (last_pts[:, 1] <= 0.1)
-    dev_mask = free_last & (last_pts[:, 0] >= 0.35)
-    vx_all = last_vel[free_last, 0]
-    vx_last = last_vel[dev_mask, 0]
-    vy_last = last_vel[free_last, 1]
-    x_last = last_pts[free_last, 0]
-    y_last = last_pts[free_last, 1]
-    y_pois = last_pts[dev_mask, 1]
-    has_flow = np.max(np.abs(vx_last)) > 1e-6
+    print(f"Settling L_inf rel. error vs Stokes:                  {err_stokes_max:.4f}%")
+    print(f"Settling L_inf rel. error vs 1D Schiller-Naumann:     {err_sn_max:.4f}%")
+    print(f"Settling L_2   rel. error vs 1D Schiller-Naumann:     {err_sn_l2:.4f}%")
+    print(f"Settling L_inf rel. error vs 2D Poiseuille-SN ODE:    {err_pois_sn_max:.4f}%")
+    print(f"Settling L_2   rel. error vs 2D Poiseuille-SN ODE:    {err_pois_sn_l2:.4f}%")
+    print(f"Max std(v_y) across free particles:                   {np.max(vy_std):.3e} m/s")
 
     # === 6-панельный дашборд ===
     fig, axes = plt.subplots(2, 3, figsize=(16, 9))
     norm_vt = v_t if abs(v_t) > 1e-15 else 1.0
 
-    # [0, 0] 1D Settling Velocity + ±1 sigma band
+    # [0, 0] Settling Velocity + ±1 sigma band
     ax = axes[0, 0]
     t_fine = np.linspace(0.0, max(t_eval[-1], 1e-12), 300)
-    ax.plot(t_fine / tau_p, (v_t * (1.0 - np.exp(-t_fine / tau_p))) / norm_vt, "k-", lw=1.5, label="Stokes")
-    ax.plot(t_eval / tau_p, vy_sn / norm_vt, "b--", lw=1.5, label="Schiller–Naumann")
+    ax.plot(t_fine / tau_p, (v_t * (1.0 - np.exp(-t_fine / tau_p))) / norm_vt, "k:", lw=1.3, label="Stokes 1D")
+    ax.plot(t_eval / tau_p, vy_sn / norm_vt, "b--", lw=1.3, label="Schiller–Naumann 1D")
+    if has_flow:
+        ax.plot(t_eval / tau_p, vy_pois_sn / norm_vt, "g-", lw=1.6, label="Poiseuille–SN 2D")
     ax.plot(t_eval / tau_p, vy_mean / norm_vt, "r-", lw=1.4, label="GPU mean (free)")
     ax.set_xlabel(r"$(t - t_0) / \tau_p$")
     ax.set_ylabel(r"$v_y / v_t$")
-    ax.set_title("1D Settling Velocity")
+    ax.set_title("Settling Velocity Validation")
     ax.legend(frameon=False, fontsize=8)
 
     # [0, 1] Relative Settling Error vs Time (log scale)
     ax = axes[0, 1]
-    ax.semilogy(t_eval[mask] / tau_p, np.maximum(err_sn_t[mask], 1e-6), "b-", lw=1.5, label="vs Schiller–Naumann")
-    ax.semilogy(t_eval[mask] / tau_p, np.maximum(err_stokes_t[mask], 1e-6), "k--", lw=1.2, alpha=0.7, label="vs Stokes")
-    ax.axhline(err_sn_l2, color="tab:red", ls=":", lw=1.3, label=rf"$L_2$ (SN) = {err_sn_l2:.2f}%")
+    if has_flow:
+        ax.semilogy(t_eval[mask] / tau_p, np.maximum(err_pois_sn_t[mask], 1e-6), "g-", lw=1.6, label="vs 2D Poiseuille–SN")
+    ax.semilogy(t_eval[mask] / tau_p, np.maximum(err_sn_t[mask], 1e-6), "b--", lw=1.3, label="vs 1D Schiller–Naumann")
+    ax.semilogy(t_eval[mask] / tau_p, np.maximum(err_stokes_t[mask], 1e-6), "k:", lw=1.2, alpha=0.7, label="vs 1D Stokes")
+    ax.axhline(err_pois_sn_l2, color="tab:green", ls=":", lw=1.3, label=rf"$L_2$ (2D) = {err_pois_sn_l2:.2f}%")
     ax.set_xlabel(r"$(t - t_0) / \tau_p$")
     ax.set_ylabel("Relative error [%]")
     ax.set_title("Settling Error Evolution")
@@ -175,10 +217,8 @@ def main():
     # [0, 2] Channel Velocity Profile v_x(y)
     ax = axes[0, 2]
     if has_flow:
-        y_min, y_max = np.min(last_pts[:, 1]), np.max(last_pts[:, 1])
         H = 0.5 * (y_max - y_min)
         y_c = 0.5 * (y_max + y_min)
-        u_max_est = np.percentile(vx_last, 99)
 
         y_grid = np.linspace(y_min, y_max, 200)
         u_pois = u_max_est * np.maximum(0.0, 1.0 - ((y_grid - y_c) / H) ** 2)
@@ -186,13 +226,12 @@ def main():
         err_vx_l2 = np.sqrt(np.mean((vx_last - u_pois_at_p) ** 2)) / max(u_max_est, 1e-15) * 100.0
         print(f"Poiseuille L_2 rel. error in v_x(y) (U_max≈{u_max_est:.4f} m/s): {err_vx_l2:.2f}%")
 
-        # Биннинг по y для чистого среднего профиля
         bins = np.linspace(y_min, y_max, 35)
         bin_centers = 0.5 * (bins[:-1] + bins[1:])
         idx = np.digitize(y_pois, bins) - 1
         vx_bin = np.array([np.mean(vx_last[idx == k]) if np.any(idx == k) else np.nan for k in range(len(bin_centers))])
 
-        ax.scatter(vx_last[::5], y_pois[::5], s=3, alpha=0.2, c="tab:red", label="Particles GPU")
+        ax.scatter(vx_last[::5], y_pois[::5], s=3, alpha=0.2, c="tab:red", label="Particles GPU ($x \\geq 0.35$)")
         ax.plot(vx_bin, bin_centers, "b-", lw=1.6, label="Binned mean")
         ax.plot(u_pois, y_grid, "k--", lw=1.6, label=rf"Poiseuille ($U_{{\max}}={u_max_est:.2f}$)")
         ax.set_xlabel(r"$u_x, v_x$ [m/s]")
@@ -207,7 +246,7 @@ def main():
     ax = axes[1, 0]
     hit_mask = ~free_last
     if np.any(hit_mask):
-        ax.scatter(last_pts[hit_mask, 0][::5], last_pts[hit_mask, 1][::5], s=2, c="lightgray", alpha=0.4, label="Wall-hit")
+        ax.scatter(last_pts[hit_mask, 0][::5], last_pts[hit_mask, 1][::5], s=2, c="lightgray", alpha=0.4, label="Outside / hit")
     sc = ax.scatter(x_last[::4], y_last[::4], s=3, c=vx_all[::4] if has_flow else vy_last[::4], cmap="viridis", alpha=0.7)
     cbar = plt.colorbar(sc, ax=ax, fraction=0.046, pad=0.04)
     cbar.set_label(r"$v_x$ [m/s]" if has_flow else r"$v_y$ [m/s]")
@@ -218,9 +257,9 @@ def main():
     # [1, 1] Free Particle Fraction & Mean Wall Hits
     ax = axes[1, 1]
     frac_free = n_free / np.maximum(n_total, 1) * 100.0
-    l1 = ax.plot(t_eval, frac_free, "tab:blue", lw=1.6, label="Free particles [%]")
+    l1 = ax.plot(t_eval, frac_free, "tab:blue", lw=1.6, label="In-domain particles [%]")
     ax.set_xlabel("Time [s]")
-    ax.set_ylabel("Free particles [%]", color="tab:blue")
+    ax.set_ylabel("In-domain particles [%]", color="tab:blue")
     ax.tick_params(axis="y", labelcolor="tab:blue")
 
     ax_r = ax.twinx()
@@ -232,13 +271,14 @@ def main():
 
     lines = l1 + l2
     ax.legend(lines, [l.get_label() for l in lines], frameon=False, fontsize=8, loc="center right")
-    ax.set_title("Wall Collisions & Free Fraction")
+    ax.set_title("Domain Retention & Wall Hits")
 
     # [1, 2] Histogram of v_y at Final Step
     ax = axes[1, 2]
     ax.hist(vy_last, bins=60, density=True, color="tab:red", alpha=0.55, edgecolor="none", label="GPU free $v_y$")
-    ax.axvline(vy_sn[-1], color="b", ls="--", lw=1.6, label=rf"$v_{{t,\mathrm{{SN}}}}={vy_sn[-1]:.4f}$")
-    ax.axvline(v_t, color="k", ls=":", lw=1.5, label=rf"$v_{{t,\mathrm{{Stokes}}}}={v_t:.4f}$")
+    ax.axvline(vy_pois_sn[-1], color="g", ls="-", lw=1.6, label=rf"$v_{{t,\mathrm{{2D}}}}={vy_pois_sn[-1]:.4f}$")
+    ax.axvline(vy_sn[-1], color="b", ls="--", lw=1.4, label=rf"$v_{{t,\mathrm{{SN}}}}={vy_sn[-1]:.4f}$")
+    ax.axvline(v_t, color="k", ls=":", lw=1.4, label=rf"$v_{{t,\mathrm{{Stokes}}}}={v_t:.4f}$")
     ax.set_xlabel(r"$v_y$ [m/s]")
     ax.set_ylabel("PDF")
     ax.set_title(f"Vertical Velocity PDF ($t={vtu_files[-1][0]:.3f}$ s)")
