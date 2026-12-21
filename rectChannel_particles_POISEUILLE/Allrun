@@ -7,8 +7,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 # OpenFOAM
 source /usr/lib/openfoam/openfoam2412/etc/bashrc || true
 
-SOLVER="${SOLVER:-$HOME/Документы/OPENSOURCE_PROJ/cudaParticles/build/solver/neoPimpleFoam_particles}"
-
+SOLVER="${SOLVER:-/workspace/build/solver/neoPimpleFoam_particles}"
 if [ ! -x "$SOLVER" ]; then
     echo "ERROR: solver not found or not executable:"
     echo "  $SOLVER"
@@ -55,5 +54,5 @@ echo "  In ParaView:"
 echo "    File -> Open -> case.foam      (Apply)"
 echo "    File -> Open -> particles.pvd  (Apply)"
 echo "    Sync Time field between the two."
-echo "    case.foam: Representation = Wireframe   (увидишь ступеньку)"
+echo "    case.foam: Representation = Wireframe"
 echo "    particles.pvd: Representation = Point Gaussian (radius 0.002)"

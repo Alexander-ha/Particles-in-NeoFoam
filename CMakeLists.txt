@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
 project(cudaParticles LANGUAGES CXX)
 
+set(ENV{WM_LINKFLAGS} "")
+set(ENV{FOAM_LINKFLAGS} "")
+set(ENV{LINK_LIBS} "")
+set(ENV{FOAM_LIBS} "")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -21,6 +25,19 @@ set(FOAM_LIB "$ENV{FOAM_LIBBIN}")
 add_subdirectory(particles)
 add_subdirectory(coupling)
 add_subdirectory(solver)
+
+get_target_property(_all_libs neoPimpleFoam_particles LINK_LIBRARIES)
+if(_all_libs)
+    set(_clean_libs "")
+    foreach(_lib IN LISTS _all_libs)
+        if(NOT _lib MATCHES "LINKER:" AND NOT _lib MATCHES "--as-needed" AND NOT _lib MATCHES "-Wl,")
+            list(APPEND _clean_libs "${_lib}")
+        endif()
+    endforeach()
+    set_target_properties(neoPimpleFoam_particles PROPERTIES LINK_LIBRARIES "${_clean_libs}")
+    message(STATUS "Filtered link libraries: ${_clean_libs}")
+endif()
+
 
 target_compile_options(neoPimpleFoam_particles PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-diag-suppress=611,997>

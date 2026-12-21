@@ -55,6 +55,8 @@ WORKDIR /workspace
 COPY . /workspace
 
 RUN source ${WM_PROJECT_DIR}/etc/bashrc && \
+    unset WM_LINKFLAGS FOAM_LINKFLAGS FOAM_LIBS LINK_LIBS WM_LDFLAGS && \
+    export WM_LINKFLAGS="" FOAM_LINKFLAGS="" FOAM_LIBS="" && \
     KOKKOS_DIR=$(find /opt/NeoFOAM/_skbuild -name "KokkosConfig.cmake" -exec dirname {} \; | head -1) && \
     echo "Using Kokkos from: $KOKKOS_DIR" && \
     cmake -S /workspace -B /workspace/build \

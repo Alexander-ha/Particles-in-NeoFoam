@@ -7,7 +7,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 # OpenFOAM
 source /usr/lib/openfoam/openfoam2412/etc/bashrc || true
 
-SOLVER="${SOLVER:-$HOME/Документы/OPENSOURCE_PROJ/cudaParticles/build/solver/neoPimpleFoam_particles}"
+SOLVER="${SOLVER:-/workspace/build/solver/neoPimpleFoam_particles}"
 
 if [ ! -x "$SOLVER" ]; then
     echo "ERROR: solver not found or not executable:"
