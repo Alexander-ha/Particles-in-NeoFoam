@@ -15,3 +15,4 @@ cases/*/0.*/
 *.png
 *.mp4
 *.svg
+build*/
