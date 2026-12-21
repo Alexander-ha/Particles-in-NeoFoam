@@ -37,7 +37,6 @@ target_link_directories(neoPimpleFoam_particles PRIVATE
 )
 target_sources(neoPimpleFoam_particles PRIVATE readParticleConfig.cpp)
 target_sources(neoPimpleFoam_particles PRIVATE readParticleConfig.cpp neonAbiShim.cpp)
-target_sources(neoPimpleFoam_particles PRIVATE readParticleConfig.cpp neonAbiShim.s)
 target_link_libraries(neoPimpleFoam_particles PRIVATE
     coupling
     particles

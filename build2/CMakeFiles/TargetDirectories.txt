@@ -1,0 +1,2 @@
+/home/alexa2/Документы/OPENSOURCE_PROJ/neoPimpleFoam-cuda-particles/build2/CMakeFiles/edit_cache.dir
+/home/alexa2/Документы/OPENSOURCE_PROJ/neoPimpleFoam-cuda-particles/build2/CMakeFiles/rebuild_cache.dir

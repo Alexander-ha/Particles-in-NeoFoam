@@ -50,13 +50,17 @@ ENV NEOFOAM_ROOT=/opt/NeoFOAM
 ENV NEOFOAM_BUILD=/opt/NeoFOAM/_skbuild
 ENV NEON_ROOT=/opt/NeoN
 
+
 WORKDIR /workspace
 COPY . /workspace
 
 RUN source ${WM_PROJECT_DIR}/etc/bashrc && \
+    KOKKOS_DIR=$(find /opt/NeoFOAM/_skbuild -name "KokkosConfig.cmake" -exec dirname {} \; | head -1) && \
+    echo "Using Kokkos from: $KOKKOS_DIR" && \
     cmake -S /workspace -B /workspace/build \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCH} \
+        -DKokkos_DIR=${KOKKOS_DIR} \
         -DNEON_ROOT=${NEON_ROOT} \
         -DNEOFOAM_ROOT=${NEOFOAM_ROOT} \
         -DNEOFOAM_BUILD=${NEOFOAM_BUILD} && \
