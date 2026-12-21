@@ -71,5 +71,5 @@ RUN source ${WM_PROJECT_DIR}/etc/bashrc && \
 ENV LD_LIBRARY_PATH="${NEON_ROOT}/lib:${NEOFOAM_BUILD}/lib:${FOAM_LIBBIN}:${FOAM_LIBBIN}/sys-openmpi:${LD_LIBRARY_PATH}"
 ENV PATH="/workspace/build/solver:${PATH}"
 
-WORKDIR /workspace/cases
+WORKDIR /workspace/
 CMD ["/bin/bash"]

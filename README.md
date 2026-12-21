@@ -35,13 +35,15 @@ THE DOCKER INSTRUCTION:
 ```bash
 docker build --build-arg CUDA_ARCH=86 -t neopimple-particles .
 
-docker run --rm --gpus all -it neopimple-particles bash -c "
-  source /usr/lib/openfoam/openfoam2412/etc/bashrc &&
-  cd /workspace/cases/channelPoiseuille &&
-  blockMesh &&
-  neoPimpleFoam_particles -case . -executor_fluid CPU -executor_particles GPU
-"
+docker run --gpus all -it neopimple-particles
 ```
+After that choose one of the directrories (rectChannel_particles serves for backward stepping, rectChannel_particles_POISEUILLE surves for classical rectangular channel). Benchmark .sh generating files are also available.
+```bash
+cd /workspace/rectChannel_particles_POISEUILLE
+./Allrun
+```
+Allrun scripts generate an output: *.foam file for fluid, .pvd file for particles. It is recommended to open both of them at the same time in ParaView and start play. 
+
 
 
 ## Precompilation:
@@ -60,12 +62,13 @@ cmake --build build -j$(nproc)
 ```
 
 # Paraview options:
-Use gaussian points, or just points to visualize particles.
+Use gaussian points, or just points to visualize particles. RADIUS RECOMMENDED: 0.002.
 
 # Example 1 reproduction:
-
+rectChannel_particles_POISEUILLE (rectangular channel)
 
 # Example 2 reproduction: 
+rectChannel_particles (backward stepping, current simulation is consistent with Fessler experiments: Fessler, J. R., & Eaton, J. K. (1999). Turbulence modification by particles in a backward-facing step flow. *Journal of Fluid Mechanics*, *394*, 97–117. https://doi.org/10.1017/S0022112099005741)
 
 
 
