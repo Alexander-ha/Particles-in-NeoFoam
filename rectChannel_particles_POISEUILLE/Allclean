@@ -1,0 +1,32 @@
+#!/bin/bash
+set -e
+
+cd "$(dirname "$(readlink -f "$0")")"
+
+echo "=== Allclean ==="
+echo "Removing time directories..."
+for d in *; do
+    if [ -d "$d" ] && [[ "$d" =~ ^[0-9]+(\.[0-9]+)?$ ]] && [ "$d" != "0" ]; then
+        echo "  rm -rf $d"
+        rm -rf "$d"
+    fi
+done
+
+echo "Removing particle outputs..."
+rm -f particles_*.vtu
+rm -f particles.pvd
+
+echo "Removing mesh..."
+rm -rf constant/polyMesh
+
+echo "Removing logs..."
+rm -f log log.* log.blockMesh log.checkMesh log.solver
+
+rm -f case.foam
+
+if [ -d postProcessing ]; then
+    echo "Removing postProcessing..."
+    rm -rf postProcessing
+fi
+
+echo "=== Allclean DONE ==="

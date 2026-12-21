@@ -11,3 +11,7 @@ log.*
 cases/*/[1-9]*/
 cases/*/0.*/
 !cases/*/0/
+*.pdf
+*.png
+*.mp4
+*.svg

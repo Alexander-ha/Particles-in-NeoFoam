@@ -1,3 +1,0 @@
-SOURCE += codeStreamTemplate.C
-
-LIB = $(PWD)/../platforms/$(WM_OPTIONS)/lib/libcodeStream_ef3a038757ff345ae93c1668f29dd71b97431092

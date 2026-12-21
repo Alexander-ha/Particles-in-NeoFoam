@@ -1,0 +1,59 @@
+#!/bin/bash
+
+set -e
+
+cd "$(dirname "$(readlink -f "$0")")"
+
+# OpenFOAM
+source /usr/lib/openfoam/openfoam2412/etc/bashrc || true
+
+SOLVER="${SOLVER:-$HOME/Документы/OPENSOURCE_PROJ/cudaParticles/build/solver/neoPimpleFoam_particles}"
+
+if [ ! -x "$SOLVER" ]; then
+    echo "ERROR: solver not found or not executable:"
+    echo "  $SOLVER"
+    echo "  Set SOLVER=/path/to/neoPimpleFoam_particles to override."
+    exit 1
+fi
+
+echo "=== Allrun: BFS particles case ==="
+echo "  case:   $PWD"
+echo "  solver: $SOLVER"
+echo ""
+
+echo "### Allclean ###"
+./Allclean
+
+echo ""
+echo "### blockMesh ###"
+blockMesh | tee log.blockMesh
+
+echo ""
+echo "### checkMesh ###"
+checkMesh | tee log.checkMesh
+
+echo ""
+echo "### Solver ###"
+"$SOLVER" -case . \
+    -executor_fluid CPU -executor_particles GPU 2>&1 | tee log.solver
+
+echo ""
+echo "### Regenerating particles.pvd (numeric sort) ###"
+python3 make_pvd.py .
+
+echo ""
+echo "### Creating case.foam (ParaView) ###"
+touch case.foam
+
+echo ""
+echo "=== DONE ==="
+echo ""
+echo "To visualize:"
+echo "  paraview case.foam &"
+echo ""
+echo "  In ParaView:"
+echo "    File -> Open -> case.foam      (Apply)"
+echo "    File -> Open -> particles.pvd  (Apply)"
+echo "    Sync Time field between the two."
+echo "    case.foam: Representation = Wireframe  "
+echo "    particles.pvd: Representation = Point Gaussian (radius 0.002)"

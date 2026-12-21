@@ -13,6 +13,9 @@ struct ParticleConfig
     double endTime         = 1e5;
     double particleDt      = 1e-4;
     std::string collisionModel = "wall"; // "aabbc" | "wall"
+    std::string injectionMode  = "none";
+    std::string injectionPatch = "";
+    double      injectionRate  = 0.0;
 
     // --- pphysical phase props ---
     double diameter        = 1e-4;       // d_p [м] 

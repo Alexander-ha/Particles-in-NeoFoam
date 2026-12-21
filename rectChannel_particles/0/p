@@ -5,6 +5,8 @@ boundaryField
 {
     inlet        { type zeroGradient; }
     outlet       { type fixedValue; value uniform 0; }
-    walls        { type zeroGradient; }
+    topWall      { type zeroGradient; }
+    bottomWall   { type zeroGradient; }
+    step         { type zeroGradient; }
     frontAndBack { type empty; }
 }

@@ -12,7 +12,7 @@ cp -r "$SRC_CASE" "$BENCH_CASE"
 cd "$BENCH_CASE"
 rm -rf [1-9]* 0.[0-9]* particles_*.vtu *.png *.pvd postProcessing processor* log.*
 
-# Отключаем запись полей и VTU на диск
+# turn off field io
 sed -i -E 's/(writeInterval\s+)[0-9.eE+-]+;/\199999;/' system/controlDict
 
 echo ">>> Running CUDA/Kokkos solver (neoPimpleFoam_particles, no disk I/O)..."
@@ -20,7 +20,7 @@ printf "%-10s | %-16s | %-16s\n" "N_p" "Wall GPU (s)" "ExecTime GPU (s)"
 printf -- "-------------------------------------------------\n"
 
 for NP in $NP_LIST; do
-    # Обновляем число частиц в constant/particleProperties
+    # update amount of particles in constant/particleProperties
     sed -i -E "s/((nParticles|numberOfParticles)\s+)[0-9]+;/\1${NP};/" constant/particleProperties
 
     T_START=$(date +%s.%N)

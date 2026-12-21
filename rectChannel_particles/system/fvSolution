@@ -17,6 +17,21 @@ solvers
         relTol          0.01;
     }
     UFinal { $U; relTol 0; }
+    k
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-8;
+        relTol          0.1;
+    }
+
+    epsilon
+    {
+        solver          smoothSolver;
+        smoother        symGaussSeidel;
+        tolerance       1e-8;
+        relTol          0.1;
+    }
 }
 PIMPLE
 {

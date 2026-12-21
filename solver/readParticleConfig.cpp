@@ -83,6 +83,9 @@ ParticleConfig loadParticleConfigFromCase(const std::string& casePath)
 
     std::istringstream iss(cleaned);
     std::string token;
+    std::string injectionMode = "none";
+    std::string injectionPatch = "";
+    double injectionRate = 0.0;
     while (iss >> token)
     {
         if (token == "nParticles")
@@ -162,6 +165,19 @@ ParticleConfig loadParticleConfigFromCase(const std::string& casePath)
             double val = 0.0;
             if (iss >> val && val > 0.0)
                 cfg.refLength = val;
+        }
+
+        else if (token == "injectionMode") {
+            std::string val;
+            if (iss >> val) cfg.injectionMode = val;
+        }
+        else if (token == "injectionPatch") {
+            std::string val;
+            if (iss >> val) cfg.injectionPatch = val;
+        }
+        else if (token == "injectionRate") {
+            double val = 0.0;
+            if (iss >> val && val >= 0.0) cfg.injectionRate = val;
         }
     }
 

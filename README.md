@@ -13,7 +13,10 @@ Before starting with this repository, follow up the instruction on the installat
 └── Dockerfile     # Reproducible CUDA 13 + OpenFOAM 2412 + NeoFOAM build
 ```
 
-
+# INFO:
+## Collisions: 
+- AABB collisions are supported by the current solver.
+- Wall collisions are support by the current solver 
 ## Quick start
 Executor for particles usually is GPU. In current version: even if you choose CPU for particles, it will use .cu pecompiled libs :-)
 ```bash
@@ -26,6 +29,7 @@ docker run --rm --gpus all -it neopimple-particles bash -c "
   neoPimpleFoam_particles -case . -executor_fluid CPU -executor_particles GPU
 "
 ```
+
 
 ## Precompilation:
 
@@ -44,3 +48,11 @@ cmake --build build -j$(nproc)
 
 # Paraview options:
 Use gaussian points, or just points to visualize particles.
+
+# Example 1 reproduction:
+
+
+# Example 2 reproduction: 
+
+
+

@@ -1,4 +1,9 @@
+//neoPimpleFoam-cuda-particles/particles/include/particles.hpp
+
+
 #pragma once
+#include <functional>
+#include <iostream> 
 #include <Kokkos_Core.hpp>
 #include <algorithm>
 #include <cmath>
@@ -27,7 +32,7 @@ struct CellLocator {
     KOKKOS_INLINE_FUNCTION
     int findCell(double x, double y, double z, int fallbackCell = 0) const
     {
-        if (voxelOffsets.extent(0) == 0) return fallbackCell;
+        if (voxelOffsets.extent(0) == 0) return -1;
 
         int ix = static_cast<int>((x - minX) * invHx);
         int iy = static_cast<int>((y - minY) * invHy);
@@ -58,6 +63,126 @@ struct CellLocator {
             }
         }
         return bestCell;
+    }
+};
+
+
+class PatchInjector {
+public:
+    using Vec3View  = Kokkos::View<double*[3], Kokkos::CudaSpace>;
+    using IntView   = Kokkos::View<int*, Kokkos::CudaSpace>;
+    using Vec3Host  = typename Vec3View::host_mirror_type;
+    using IntHost   = typename IntView::host_mirror_type;
+
+    PatchInjector() = default;
+
+    PatchInjector(const Foam::fvMesh& mesh, int patchID, 
+                  double injectionRate, double particleRadius)
+        : mesh_(&mesh) 
+        , patchID_(patchID)
+        , rate_(injectionRate)
+        , radius_(particleRadius)
+        , lastInjected_(0)
+        , gen_(42)
+    {
+        const auto& patch = mesh_->boundaryMesh()[patchID_];
+        const auto& faceAreas = patch.magFaceAreas();
+        const auto& faceCentres = patch.faceCentres();
+        const int nFaces = patch.size();
+        
+        faceCentresHost_ = Vec3Host("inj_fc", nFaces);
+        faceAreasHost_   = std::vector<double>(nFaces);
+        
+        for (int f = 0; f < nFaces; ++f) {
+            faceCentresHost_(f, 0) = faceCentres[f].x();
+            faceCentresHost_(f, 1) = faceCentres[f].y();
+            faceCentresHost_(f, 2) = faceCentres[f].z();
+            faceAreasHost_[f] = faceAreas[f];
+        }
+        
+        faceDist_ = std::discrete_distribution<int>(
+            faceAreasHost_.begin(), faceAreasHost_.end());
+                    faceVelHost_ = Vec3Host("inj_fv", nFaces);
+        for (int f = 0; f < nFaces; ++f) {
+            faceVelHost_(f, 0) = 0.0;
+            faceVelHost_(f, 1) = 0.0;
+            faceVelHost_(f, 2) = 0.0;
+        }
+
+    }
+
+    template <class ParticleSystemT>
+    void inject(ParticleSystemT& particles, double dt)
+    {
+        lastInjected_ = 0;
+        if (rate_ <= 0.0) return;
+        
+        const int nInject = std::max(0, static_cast<int>(rate_ * dt + 0.5));
+        if (nInject == 0) return;
+        auto [injPos, injVel] = sampleInjection(nInject);
+        particles.injectAtHostIndices(injPos, injVel, nInject);
+        lastInjected_ = nInject;
+    }
+
+    template <class VectorField>
+    void syncFaceVelocities(const VectorField& U)
+    {
+        const auto& patch = mesh_->boundaryMesh()[patchID_];
+        const auto& bf = U.boundaryField()[patchID_];
+        for (int f = 0; f < patch.size(); ++f) {
+            faceVelHost_(f, 0) = bf[f].x();
+            faceVelHost_(f, 1) = bf[f].y();
+            faceVelHost_(f, 2) = bf[f].z();
+        }
+    }
+
+    int lastInjected() const { return lastInjected_; }
+
+private:
+    const Foam::fvMesh* mesh_ = nullptr;
+    int patchID_ = -1;
+    double rate_ = 0.0;
+    double radius_ = 0.0;
+    int lastInjected_ = 0;
+    Vec3Host faceVelHost_;
+    Vec3Host faceCentresHost_;
+    std::vector<double> faceAreasHost_;
+    std::discrete_distribution<int> faceDist_;
+    std::mt19937 gen_;
+    std::uniform_real_distribution<double> unitDist_{-1.0, 1.0};
+
+    std::pair<Kokkos::View<double*[3], Kokkos::HostSpace>,
+              Kokkos::View<double*[3], Kokkos::HostSpace>>
+    sampleInjection(int nInject)
+    {
+        using HostVec3 = Kokkos::View<double*[3], Kokkos::HostSpace>;
+        HostVec3 pos("inj_pos", nInject);
+        HostVec3 vel("inj_vel", nInject);
+        
+        const auto& patch = mesh_->boundaryMesh()[patchID_];
+        const auto& points = mesh_->points();
+        
+        for (int k = 0; k < nInject; ++k) {
+            int f = faceDist_(gen_);
+            
+            double cx = faceCentresHost_(f, 0);
+            double cy = faceCentresHost_(f, 1);
+            double cz = faceCentresHost_(f, 2);
+            
+            const double jitter = radius_ * 0.1;
+            double x = cx + unitDist_(gen_) * jitter;
+            double y = cy + unitDist_(gen_) * jitter;
+            double z = cz + unitDist_(gen_) * jitter;
+            
+            double ux = faceVelHost_(f, 0);
+            double uy = faceVelHost_(f, 1);
+            double uz = faceVelHost_(f, 2);
+            
+            pos(k, 0) = x; pos(k, 1) = y; pos(k, 2) = z;
+            vel(k, 0) = ux; vel(k, 1) = uy; vel(k, 2) = uz;
+        }
+        
+        return {pos, vel};
     }
 };
 
@@ -260,9 +385,150 @@ public:
         , h_hitCount_(Kokkos::create_mirror_view(hitCount_))
     {}
 
+    void initEmpty()
+    {
+        const double r = phys_.radius();
+        
+        const double outOfDomain = 1e10;
+        
+        for (std::size_t i = 0; i < n_; ++i) {
+            h_pos_(i, 0) = outOfDomain;
+            h_pos_(i, 1) = outOfDomain;
+            h_pos_(i, 2) = outOfDomain;
+            h_vel_(i, 0) = h_vel_(i, 1) = h_vel_(i, 2) = 0.0;
+            h_hitCount_(i) = 0;
+        }
+        injectCursor_ = 0;
+        Kokkos::deep_copy(pos_, h_pos_);
+        Kokkos::deep_copy(vel_, h_vel_);
+        Kokkos::deep_copy(hitCount_, h_hitCount_);
+        
+        auto pos    = pos_;
+        auto cellId = cellId_;
+        auto locator = locator_;
+        Kokkos::parallel_for(
+            "particles_init_empty_cells",
+            Kokkos::RangePolicy<ExecSpace>(0, n_),
+            KOKKOS_LAMBDA(const std::size_t k) {
+                cellId(k) = locator.findCell(pos(k, 0), pos(k, 1), pos(k, 2), -1);
+            });
+        ExecSpace().fence();
+    }
+
+    void initFromMesh(const std::function<bool(double, double, double)>& isInMesh, unsigned int seed = 42)
+    {
+        const double r = phys_.radius();
+        
+        const double minX = locator_.minX + r;
+        const double minY = locator_.minY + r;
+        const double minZ = locator_.minZ + r;
+        const double maxX = locator_.minX + (locator_.nx / locator_.invHx) - r;
+        const double maxY = locator_.minY + (locator_.ny / locator_.invHy) - r;
+        const double maxZ = locator_.minZ + (locator_.nz / locator_.invHz) - r;
+        
+        std::mt19937 gen(seed);
+        std::uniform_real_distribution<double> rx(minX, maxX);
+        std::uniform_real_distribution<double> ry(minY, maxY);
+        std::uniform_real_distribution<double> rz(minZ, maxZ);
+
+        std::size_t i = 0;
+        const std::size_t maxAttempts = 100 * n_;
+        std::size_t attempts = 0;
+
+        while (i < n_) {
+            if (++attempts > maxAttempts) {
+                std::cerr << "initFromMesh: warning - only placed " << i
+                        << "/" << n_ << " particles after "
+                        << attempts << " attempts\n";
+                break;
+            }
+            double x = rx(gen);
+            double y = ry(gen);
+            double z = rz(gen);
+
+            if (!isInMesh(x, y, z)) continue;
+
+            h_pos_(i, 0) = x;
+            h_pos_(i, 1) = y;
+            h_pos_(i, 2) = z;
+            h_vel_(i, 0) = h_vel_(i, 1) = h_vel_(i, 2) = 0.0;
+            h_hitCount_(i) = 0;
+            ++i;
+        }
+
+        for (std::size_t j = i; j < n_; ++j) {
+            h_pos_(j, 0) = h_pos_(i - 1, 0);
+            h_pos_(j, 1) = h_pos_(i - 1, 1);
+            h_pos_(j, 2) = h_pos_(i - 1, 2);
+            h_vel_(j, 0) = h_vel_(j, 1) = h_vel_(j, 2) = 0.0;
+            h_hitCount_(j) = 0;
+        }
+
+        Kokkos::deep_copy(pos_, h_pos_);
+        Kokkos::deep_copy(vel_, h_vel_);
+        Kokkos::deep_copy(hitCount_, h_hitCount_);
+
+        auto pos    = pos_;
+        auto cellId = cellId_;
+        auto locator = locator_;
+        Kokkos::parallel_for(
+            "particles_init_mesh_cells",
+            Kokkos::RangePolicy<ExecSpace>(0, n_),
+            KOKKOS_LAMBDA(const std::size_t k) {
+                cellId(k) = locator.findCell(pos(k, 0), pos(k, 1), pos(k, 2), 0);
+            });
+        ExecSpace().fence();
+    }
+
+    void injectAtHostIndices(
+        const Kokkos::View<double*[3], Kokkos::HostSpace>& injPos,
+        const Kokkos::View<double*[3], Kokkos::HostSpace>& injVel,
+        std::size_t nInject)
+    {
+        const std::size_t actual = std::min(nInject, n_);
+        std::vector<std::size_t> updatedIndices(actual);
+        
+        for (std::size_t k = 0; k < actual; ++k) {
+            std::size_t i = injectCursor_;
+            updatedIndices[k] = i;
+            
+            h_pos_(i, 0) = injPos(k, 0);
+            h_pos_(i, 1) = injPos(k, 1);
+            h_pos_(i, 2) = injPos(k, 2);
+            h_vel_(i, 0) = injVel(k, 0);
+            h_vel_(i, 1) = injVel(k, 1);
+            h_vel_(i, 2) = injVel(k, 2);
+            h_hitCount_(i) = 0;
+            
+            injectCursor_ = (injectCursor_ + 1) % n_;
+        }
+        
+        Kokkos::deep_copy(pos_, h_pos_);
+        Kokkos::deep_copy(vel_, h_vel_);
+        Kokkos::deep_copy(hitCount_, h_hitCount_);
+        
+        Kokkos::View<std::size_t*, Kokkos::HostSpace> h_indices("h_idx", actual);
+        for(std::size_t k = 0; k < actual; ++k) h_indices(k) = updatedIndices[k];
+        auto d_indices = Kokkos::create_mirror_view_and_copy(Kokkos::CudaSpace(), h_indices);
+
+        auto pos    = pos_;
+        auto cellId = cellId_;
+        auto locator = locator_;
+        Kokkos::parallel_for(
+            "particles_inject_cellids",
+            Kokkos::RangePolicy<ExecSpace>(0, actual),
+            KOKKOS_LAMBDA(const std::size_t k) {
+                std::size_t i = d_indices(k);
+                cellId(i) = locator.findCell(pos(i, 0), pos(i, 1), pos(i, 2), 0);
+            });
+        ExecSpace().fence();
+    }
+
+    template <typename InDomain>
     void initBox(double x0, double y0, double z0,
-                 double x1, double y1, double z1,
-                 unsigned int seed = 42)
+                double x1, double y1, double z1,
+                InDomain isInDomain,
+                unsigned int seed = 42)
     {
         const double r = phys_.radius();
         std::mt19937 gen(seed);
@@ -270,27 +536,51 @@ public:
         std::uniform_real_distribution<double> ry(y0 + r, y1 - r);
         std::uniform_real_distribution<double> rz(z0 + r, z1 - r);
 
-        
-        for (std::size_t i = 0; i < n_; ++i) {
-            h_pos_(i, 0) = rx(gen);
-            h_pos_(i, 1) = ry(gen);
-            h_pos_(i, 2) = rz(gen);
+        std::size_t i = 0;
+        const std::size_t maxAttempts = 100 * n_;  
+        std::size_t attempts = 0;
+
+        while (i < n_) {
+            if (++attempts > maxAttempts) {
+                std::cerr << "initBox: warning - only placed " << i
+                        << "/" << n_ << " particles after "
+                        << attempts << " attempts\n";
+                break;
+            }
+            double x = rx(gen);
+            double y = ry(gen);
+            double z = rz(gen);
+
+            if (!isInDomain(x, y, z)) continue;   // ← rejection
+
+            h_pos_(i, 0) = x;
+            h_pos_(i, 1) = y;
+            h_pos_(i, 2) = z;
             h_vel_(i, 0) = h_vel_(i, 1) = h_vel_(i, 2) = 0.0;
-            
             h_hitCount_(i) = 0;
+            ++i;
         }
+
+        for (std::size_t j = i; j < n_; ++j) {
+            h_pos_(j, 0) = h_pos_(i - 1, 0);
+            h_pos_(j, 1) = h_pos_(i - 1, 1);
+            h_pos_(j, 2) = h_pos_(i - 1, 2);
+            h_vel_(j, 0) = h_vel_(j, 1) = h_vel_(j, 2) = 0.0;
+            h_hitCount_(j) = 0;
+        }
+
         Kokkos::deep_copy(pos_, h_pos_);
         Kokkos::deep_copy(vel_, h_vel_);
         Kokkos::deep_copy(hitCount_, h_hitCount_);
 
-        auto pos = pos_;
+        auto pos    = pos_;
         auto cellId = cellId_;
         auto locator = locator_;
         Kokkos::parallel_for(
             "particles_init_cells",
             Kokkos::RangePolicy<ExecSpace>(0, n_),
-            KOKKOS_LAMBDA(const std::size_t i) {
-                cellId(i) = locator.findCell(pos(i, 0), pos(i, 1), pos(i, 2), 0);
+            KOKKOS_LAMBDA(const std::size_t k) {
+                cellId(k) = locator.findCell(pos(k, 0), pos(k, 1), pos(k, 2), 0);
             });
         ExecSpace().fence();
     }
@@ -404,7 +694,7 @@ public:
                                 pos(i, 0) = nx;
                                 pos(i, 1) = ny;
                                 pos(i, 2) = nz;
-                                cellId(i) = locator.findCell(nx, ny, nz, cellId(i));
+                                cellId(i) = locator.findCell(nx, ny, nz, -1);
                             });
         }
 
@@ -418,39 +708,58 @@ public:
         Kokkos::deep_copy(h_vel_, vel_);
         Kokkos::deep_copy(h_hitCount_, hitCount_);
 
+        std::size_t nAlive = 0;
+        for (std::size_t i = 0; i < n_; ++i) {
+            if (h_pos_(i, 0) < 1e9 && h_pos_(i, 1) < 1e9) {
+                nAlive++;
+            }
+        }
+
         std::ofstream out(filename);
         out << "<?xml version=\"1.0\"?>\n"
             << "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
             << "  <UnstructuredGrid>\n"
-            << "    <Piece NumberOfPoints=\"" << n_ << "\" NumberOfCells=\"" << n_ << "\">\n"
+            << "    <Piece NumberOfPoints=\"" << nAlive << "\" NumberOfCells=\"" << nAlive << "\">\n"
             << "      <Points>\n"
             << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-        for (std::size_t i = 0; i < n_; ++i)
-            out << "          " << h_pos_(i, 0) << " " << h_pos_(i, 1) << " " << h_pos_(i, 2) << "\n";
+        
+        for (std::size_t i = 0; i < n_; ++i) {
+            if (h_pos_(i, 0) < 1e9 && h_pos_(i, 1) < 1e9) {
+                out << "          " << h_pos_(i, 0) << " " << h_pos_(i, 1) << " " << h_pos_(i, 2) << "\n";
+            }
+        }
 
         out << "        </DataArray>\n"
             << "      </Points>\n"
             << "      <PointData Vectors=\"U_p\" Scalars=\"hitCount\">\n"
             << "        <DataArray type=\"Float64\" Name=\"U_p\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-        for (std::size_t i = 0; i < n_; ++i)
-            out << "          " << h_vel_(i, 0) << " " << h_vel_(i, 1) << " " << h_vel_(i, 2) << "\n";
+        
+        for (std::size_t i = 0; i < n_; ++i) {
+            if (h_pos_(i, 0) < 1e9 && h_pos_(i, 1) < 1e9) {
+                out << "          " << h_vel_(i, 0) << " " << h_vel_(i, 1) << " " << h_vel_(i, 2) << "\n";
+            }
+        }
 
         out << "        </DataArray>\n"
             << "        <DataArray type=\"Int32\" Name=\"hitCount\" format=\"ascii\">\n";
-        for (std::size_t i = 0; i < n_; ++i)
-            out << "          " << h_hitCount_(i) << "\n";
+        
+        for (std::size_t i = 0; i < n_; ++i) {
+            if (h_pos_(i, 0) < 1e9 && h_pos_(i, 1) < 1e9) {
+                out << "          " << h_hitCount_(i) << "\n";
+            }
+        }
 
         out << "        </DataArray>\n"
             << "      </PointData>\n"
             << "      <Cells>\n"
             << "        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n";
-        for (std::size_t i = 0; i < n_; ++i) out << " " << i;
+        for (std::size_t i = 0; i < nAlive; ++i) out << " " << i;
         out << "\n        </DataArray>\n"
             << "        <DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">\n";
-        for (std::size_t i = 0; i < n_; ++i) out << " " << (i + 1);
+        for (std::size_t i = 0; i < nAlive; ++i) out << " " << (i + 1);
         out << "\n        </DataArray>\n"
             << "        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n";
-        for (std::size_t i = 0; i < n_; ++i) out << " 1";
+        for (std::size_t i = 0; i < nAlive; ++i) out << " 1";
         out << "\n        </DataArray>\n"
             << "      </Cells>\n"
             << "    </Piece>\n"
@@ -469,4 +778,5 @@ private:
 
     Vec3Host h_pos_, h_vel_;
     IntHost  h_hitCount_;
+    std::size_t injectCursor_ = 0;
 };

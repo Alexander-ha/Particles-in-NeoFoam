@@ -16,18 +16,21 @@ Description
 #include <string>
 #include <utility>
 
-#include "particles.hpp"
 #include "fluidParticleCoupling.hpp"
 #include "readParticleConfig.hpp"
 #include "NeoN/NeoN.hpp"
-
 #include "NeoFOAM/NeoFOAM.hpp"
 #include "NeoFOAM/solutionControl/pimpleControl.hpp"
 #include "NeoFOAM/turbulenceModels/turbulenceModel.hpp"
+
 #define namespaceFoam
 #include "fvCFD.H"
 #include "pisoControl.H"
 #include "singlePhaseTransportModel.H"
+#include "wallPolyPatch.H"
+
+#include "particles.hpp"   
+
 using Foam::Info;
 using Foam::endl;
 using Foam::nl;
@@ -220,6 +223,9 @@ int main(int argc, char* argv[])
 
         const std::string casePath = std::string(runTime.rootPath() / runTime.caseName());
         const auto pCfg = loadParticleConfigFromCase(casePath);
+        Info << "CONFIG: injectionMode='" << pCfg.injectionMode
+             << "' patch='" << pCfg.injectionPatch
+             << "' rate=" << pCfg.injectionRate << endl;
         
         // Inner-loop counting (nCorrectors, nNonOrthogonalCorrectors) lives in the "PIMPLE"
         // subdict; read from there so a stock pimpleFoam case with no "PISO" block works.
@@ -255,8 +261,35 @@ int main(int argc, char* argv[])
         };
         CellLocator cellLocator = buildCellLocator(mesh, 32);
         ParticleSystem particles(nParticles, collisionModel, PHYS, cellLocator, particleDt);
-        particles.initBox(bb.min().x(), bb.min().y(), bb.min().z(),
-                          bb.max().x(), bb.max().y(), bb.max().z());
+        PatchInjector patchInjector;
+        
+        if (pCfg.injectionMode == "patch") {
+            Info << "No initial particles — will be injected at '" 
+                 << pCfg.injectionPatch << "'" << endl;
+            
+            const auto& patches = mesh.boundaryMesh();
+            auto patchID = patches.findPatchID(pCfg.injectionPatch);
+            if (patchID < 0) {
+                FatalErrorIn("main")
+                    << "Injection patch '" << pCfg.injectionPatch 
+                    << "' not found in mesh." << exit(FatalError);
+            }
+            
+            patchInjector = PatchInjector(mesh, patchID, pCfg.injectionRate, PHYS.radius());
+            Info << "Patch injector: rate=" << pCfg.injectionRate 
+                 << " particles/s" << endl;
+            
+            particles.initEmpty();
+        } else {
+            Info << "Initializing particles throughout domain via mesh lookup" << endl;
+            auto isInMesh = [&mesh](double x, double y, double z) {
+                const Foam::fvMesh& fm = mesh;  
+                return fm.findCell(Foam::point(x, y, z)) >= 0;
+            };
+
+            particles.initFromMesh(isInMesh);
+        }
+        
         #include "createFields.H"
 
         nf::createMappedFvSolutionDicts(rt);
@@ -466,11 +499,18 @@ int main(int argc, char* argv[])
             }
             if (runTime.value() >= particleStartTime && runTime.value() <= particleEndTime)
             {
+                int injected = 0;
+                if (pCfg.injectionMode == "patch") {
+                    patchInjector.syncFaceVelocities(ofU);   
+                    patchInjector.inject(particles, rt.dt);
+                    injected = patchInjector.lastInjected();
+                }
+
                 coupling.syncVelocityToGPU(U);
                 auto stats = particles.advance(coupling.velocityGPU(), rt.dt);
-                NeoN::Logging::info("Particles step: wall collisions = {}", stats.totalHits);
+                NeoN::Logging::info("Particles step: injected = {}, wall collisions = {}",
+                                    injected, stats.totalHits);
             }
-
             turb->correct(U, phi, rt);
 
             runTime.write();
